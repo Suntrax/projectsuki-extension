@@ -1,4 +1,4 @@
-package com.blissless.oni_extension_template
+package com.blissless.projectsuki
 
 import android.content.ContentProvider
 import android.content.ContentValues
@@ -6,28 +6,29 @@ import android.content.UriMatcher
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlin.collections.iterator
 
 /**
- * ContentProvider queried by the Oni main app.
+ * ContentProvider queried by the MangaClient app.
  *
- * Query URI (`chapter` is REQUIRED for the image-URL return format):
- *   content://com.blissless.oni_extension_template.provider/scrape
- *     ?manga=<title>&anilistId=<id>&chapter=<number-or-title>
+ * Query URI (chapter is REQUIRED):
+ *   content://com.blissless.projectsuki.provider/scrape
+ *     ?manga=<title>&anilistId=<id>&chapter=<number>
  *
- * Returns a single-row MatrixCursor whose "data" column holds the JSON string
- * produced by [serializeResult]. See [TemplateScraper] for the expected
- * return shapes.
+ * Returns:
+ *   { "totalChapters": 37,
+ *     "chapter": {"number":"36","title":"Chapter 36","group":"Setsu Scans","images":[...]}}
  */
 class ScraperProvider : ContentProvider() {
 
     companion object {
-        const val AUTHORITY = "com.blissless.oni_extension_template.provider"
+        const val AUTHORITY = "com.blissless.projectsuki.provider"
         const val PATH_SCRAPE = "scrape"
         val CONTENT_URI: Uri = Uri.parse("content://$AUTHORITY/$PATH_SCRAPE")
         private const val CODE_SCRAPES = 1
+        private const val TAG = "ProjectSuki"
     }
 
     private val uriMatcher = UriMatcher(UriMatcher.NO_MATCH).apply {
@@ -40,40 +41,30 @@ class ScraperProvider : ContentProvider() {
         uri: Uri, projection: Array<String>?, selection: String?,
         selectionArgs: Array<String>?, sortOrder: String?
     ): Cursor? {
-        when (uriMatcher.match(uri)) {
-            CODE_SCRAPES -> {
-                val mangaName = uri.getQueryParameter("manga")
-                val anilistId = uri.getQueryParameter("anilistId")
-                val chapter   = uri.getQueryParameter("chapter")
-                val cursor = MatrixCursor(arrayOf("data"))
+        if (uriMatcher.match(uri) != CODE_SCRAPES) return null
 
-                try {
-                    val result = TemplateScraper.scrape(
-                        context!!, mangaName, anilistId, chapter
-                    )
-                    val json = serializeResult(result)
-                    cursor.addRow(arrayOf(json))
-                } catch (e: Exception) {
-                    cursor.addRow(arrayOf(
-                        "{\"error\":\"Scraping failed: " +
-                                "${e.message?.replace("\"", "\\\"")}\"}"
-                    ))
-                }
-                return cursor
-            }
+        val mangaName = uri.getQueryParameter("manga")
+        val anilistId = uri.getQueryParameter("anilistId")
+        val chapter = uri.getQueryParameter("chapter")
+        val cursor = MatrixCursor(arrayOf("data"))
+
+        Log.d(TAG, "scrape: manga='$mangaName' anilistId=$anilistId chapter='$chapter'")
+
+        try {
+            val result = ProjectSukiScraper.scrape(context!!, mangaName, anilistId, chapter)
+            val json = serializeResult(result)
+            Log.d(TAG, "result (${json.length} chars): ${json.take(300)}")
+            cursor.addRow(arrayOf(json))
+        } catch (e: Exception) {
+            Log.e(TAG, "scrape threw", e)
+            cursor.addRow(arrayOf(
+                "{\"error\":\"Scraping failed: ${e.message?.replace("\"", "\\\"")}\"}"
+            ))
         }
-        return null
+        return cursor
     }
 
-    /**
-     * Serializes the scraper result to JSON. Supports:
-     *   - Map<String, *>  -> {"key": value, ...}  (totalChapters/chapter/error/...)
-     *   - List<*>         -> ["...", "..."]       (flat list — legacy)
-     *
-     * Nested values may be Map, List, JSONArray, JSONObject, null, or any
-     * primitive (Int, Long, String, Boolean, etc.) accepted by
-     * [JSONObject.put].
-     */
+    @Suppress("UNCHECKED_CAST")
     private fun serializeResult(result: Any): String {
         return when (result) {
             is Map<*, *> -> {
@@ -106,5 +97,5 @@ class ScraperProvider : ContentProvider() {
     override fun getType(uri: Uri): String? = null
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<String>?): Int = 0
-    override fun update(uri: Uri, values: ContentValues?, selectionArgs: Array<String>?): Int = 0
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<String>?): Int = 0
 }

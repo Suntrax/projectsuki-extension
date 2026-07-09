@@ -1,75 +1,123 @@
-# Oni Extensions
+# ProjectSuki Extension
 
-Official template repository for creating background scraper extensions for the **Oni** manga client for Android.
+A scraper extension for the [MangaClient](https://github.com/Suntrax/manga-client)
+app that resolves manga chapter page image URLs via **projectsuki.com**.
 
-## 📖 How it Works
+## How it works
 
-Oni extensions are headless Android apps (no UI) that run in the background.
-1. Oni scans your phone for apps containing the `com.blissless.mangaclient.EXTENSION_BEACON` receiver.
-2. When you open a chapter, Oni queries the extension's `ContentProvider`, passing the `manga` (English and Romaji name), `anilistId`, and `chapter` (the chapter to fetch).
-3. The extension scrapes its target website and returns a JSON string with the result — typically the image URLs for the requested chapter.
+When MangaClient queries this extension with a manga name and chapter number,
+the extension:
 
-## 🛠️ Creating a New Extension
+1. **Search** — `GET /search?q=<title>` → parse server-rendered HTML for
+   `/book/<id>` links + titles.
+2. **Chapter list** — `GET /book/<book_id>` → parse the chapter table HTML.
+   Each row has: `chapter_id`, title, language, scanlation group, views, date.
+3. **Find chapter** — two-pass matcher (exact number → numeric equality).
+4. **Reader page** — `GET /read/<book_id>/<chapter_id>/1` → extract page 1
+   URL + `chapter_hash` (32-char hex) from the server-rendered HTML.
+5. **Remaining pages** — `POST /callpage` with JSON
+   `{bookid, chapterid, first: true}` → JSON response with an `src` field
+   containing HTML with `<img>` tags for all remaining pages (2..N).
+6. **Combine** — page 1 (from reader HTML) + pages 2..N (from `/callpage`).
 
-1. Click **"Use this template"** at the top of this repository to create a new repo for your extension.
-2. Clone your new repo and open it in Android Studio.
-3. In Android Studio, press `Ctrl+Shift+R` (or `Cmd+Shift+R` on Mac) to open **Replace in Path**.
-   - Search for `com.blissless.oni_extension_template` and replace it with your new package name (e.g., `com.blissless.seadex`).
-   - Search for `TEMPLATE_NAME` and replace it with your extension's display name (e.g., `SeaDex`). This string is also used in the app label (`Oni: TEMPLATE_NAME`) declared in `AndroidManifest.xml`.
-4. Move your Kotlin files into the new package folder structure (e.g., `com/blissless/seadex/`).
-5. Configure release signing. The `release` build type reads keystore credentials from `local.properties` (already git-ignored). Add four keys there:
-   ```properties
-   storeFile=release.jks
-   storePassword=********
-   keyAlias=********
-   keyPassword=********
-   ```
-   `storeFile` is resolved relative to the project root, so the keystore can live anywhere — `release.jks`, `app/release.jks`, etc. Never commit the keystore itself; `*.jks` and `*.keystore` are already in `.gitignore`.
-6. Open `TemplateScraper.kt` (rename it if you like) and implement your scraping logic!
+## Data contract
 
-## 📦 Data Contract
+Query URI (chapter is REQUIRED):
+```
+content://com.blissless.projectsuki.provider/scrape?manga=<title>&anilistId=<id>&chapter=<number>
+```
 
-Oni sends three parameters to your `ContentProvider` via the `content://.../scrape` URI's query string:
-- `manga`: The English and Romaji name of the manga (e.g., "Attack on Titan" and "Shingeki no Kyojin").
-- `anilistId`: The Anilist ID (e.g., "137822").
-- `chapter`: The chapter to fetch — a number (`"38"`), decimal (`"1.5"`), version suffix (`"12v2"`), or chapter title (`"Episode 38"`). **Required** for the image-URL format below.
+### Success response
 
-Your scraper must return a JSON string. The reference implementation is [MangaDotNet](https://github.com/Suntrax/mangadotnet-extension), which fetches a single chapter's image URLs:
-
-**Success — single chapter with image URLs**
 ```json
 {
-  "totalChapters": 105,
+  "totalChapters": 37,
   "chapter": {
-    "number": "38",
-    "title": "Episode 38",
-    "group": "Asura Scans",
+    "number": "36",
+    "title": "Chapter 36",
+    "group": "Setsu Scans",
     "images": [
-      "https://example.com/chapters/.../001.webp",
-      "https://example.com/chapters/.../002.webp"
+      "https://projectsuki.com/images/gallery/200170/4963b766146748bfa930e81ab5234a74/001?",
+      "https://projectsuki.com/images/gallery/200170/4963b766146748bfa930e81ab5234a74/002?",
+      "..."
     ]
   }
 }
 ```
-`totalChapters` is included so the UI can show the available range even when the requested chapter is missing.
 
-If your scraper fails, return an error object:
+### Error responses
+
 ```json
-{
-  "error": "Description of what went wrong."
-}
-```
-When the error is "chapter not found", include `totalChapters` so the UI can tell the user the valid range:
-```json
-{
-  "totalChapters": 105,
-  "error": "Chapter '99' not found. Available range: 1–105."
-}
+{"error": "No manga name provided."}
+{"error": "No chapter provided. This extension requires a chapter number ..."}
+{"totalChapters": 37, "error": "Chapter '999' not found. Available range: 1–37."}
 ```
 
-## 🏗️ Building
+## Image URL pattern
 
-Extensions are built to be as tiny as possible (target: under 50 KB).
-- Do not add any external dependencies (no OkHttp, no Jsoup, no Gson). Use Android's built-in `HttpURLConnection`, `WebView`, and `org.json`.
-- R8 shrinking rules are stored in `app/src/main/keepRules/rules.keep`.
-- Always build the **Release APK** (`./gradlew assembleRelease`) to ensure R8 shrinks the APK size.
+```
+https://projectsuki.com/images/gallery/<bookId>/<chapterHash>/00<pageNum>?
+```
+
+- `bookId` — numeric book ID (e.g. `200170`)
+- `chapterHash` — 32-char hex hash, unique per chapter translation
+- `pageNum` — page number (1-based)
+- The filename uses `00` + page number (NOT fixed-width zero-padding):
+  - Page 1 → `001`
+  - Page 9 → `009`
+  - Page 10 → `0010`
+  - Page 100 → `00100`
+- The trailing `?` is required.
+
+The CDN requires no authentication but works best with a `Referer: https://projectsuki.com/` header.
+
+## The `/callpage` endpoint
+
+The reader page (`/read/<book>/<chapter>/1`) only renders page 1 in HTML. All
+remaining pages are loaded via a JSON POST endpoint:
+
+```
+POST /callpage
+Content-Type: application/json
+
+{"bookid": "<book_id>", "chapterid": "<chapter_id>", "first": true}
+```
+
+Response:
+```json
+{
+  "src": "<img src='.../002?' ...><img src='.../003?' ...>...",
+  "chapter_id": "<chapter_id>",
+  "super": false
+}
+```
+
+- `src` — HTML string containing `<img>` tags for pages 2 through N (all of them in one call)
+- `super` — `true` if more pages exist (call again with `first: false`); `false`/missing when done
+
+In practice, the first `/callpage` call returns all remaining pages — no pagination loop needed.
+
+## Package info
+
+| Field                     | Value                                              |
+| ------------------------- | -------------------------------------------------- |
+| Package                   | `com.blissless.projectsuki`                        |
+| Display name              | `Oni: ProjectSuki`                                |
+| ContentProvider authority | `com.blissless.projectsuki.provider`               |
+| Beacon action             | `com.blissless.mangaclient.EXTENSION_BEACON`       |
+
+## Dependencies
+
+None. Uses only Android built-in APIs (`HttpURLConnection`, `org.json`).
+
+## Files
+
+```
+app/src/main/
+├── AndroidManifest.xml
+├── java/com/blissless/projectsuki/
+│   ├── ExtensionBeaconReceiver.kt
+│   ├── ScraperProvider.kt
+│   └── ProjectSukiScraper.kt
+└── keepRules/rules.keep
+```

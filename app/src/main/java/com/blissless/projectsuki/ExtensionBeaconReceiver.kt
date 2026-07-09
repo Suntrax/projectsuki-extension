@@ -1,11 +1,15 @@
-package com.blissless.oni_extension_template
+package com.blissless.projectsuki
 
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 
+/**
+ * Empty BroadcastReceiver that exists only to be discovered by the
+ * MangaClient app.
+ */
 class ExtensionBeaconReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
-        // Exists only to be discoverable by the Main App
+        // No-op
     }
 }
